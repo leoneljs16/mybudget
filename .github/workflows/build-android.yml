@@ -7,10 +7,17 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONFORANDROID_PREREQUISITES_INSTALL_INTERACTIVE: "0"
+
 jobs:
   tests:
     name: Tests backend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,48 +33,177 @@ jobs:
   android:
     name: APK debug
     needs: tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Libérer de l'espace disque
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Installer Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
 
       - name: Installer Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Installer Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
       - name: Installer les dépendances système
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential git zip unzip autoconf automake libtool pkg-config \
-            zlib1g-dev libncurses-dev libffi-dev libssl-dev cmake \
-            libltdl-dev
+            build-essential git zip unzip ccache \
+            autoconf automake libtool libltdl-dev pkg-config \
+            libffi-dev libssl-dev zlib1g-dev \
+            libncurses-dev libtinfo6 \
+            cmake ninja-build \
+            libsqlite3-dev libunwind-dev \
+            bzip2 libbz2-dev liblzma-dev libreadline-dev uuid-dev
 
       - name: Installer Buildozer
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install buildozer
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "buildozer==1.6.0"
+          buildozer --version
+          cython --version
 
-      - name: Mettre en cache Buildozer
+      - name: Corriger le choix des build-tools (bogue upstream)
+        run: |
+          python - <<'PY'
+          import pathlib
+          import importlib
+
+          import buildozer.targets.android as m
+
+          path = pathlib.Path(m.__file__)
+          src = path.read_text()
+
+          old = "latest_v_build_tools = sorted(available_v_build_tools)[-1]"
+          new = (
+              "stable_v_build_tools = [v for v in available_v_build_tools "
+              "if not getattr(v, 'is_prerelease', False)]\n"
+              "        latest_v_build_tools = sorted("
+              "stable_v_build_tools or available_v_build_tools)[-1]"
+          )
+
+          if new in src:
+              print("patch deja applique")
+          elif old in src:
+              path.write_text(src.replace(old, new, 1))
+              print("patch applique dans", path)
+          else:
+              raise SystemExit(
+                  "Ancre introuvable dans buildozer/targets/android.py : "
+                  "le bogue a peut-etre ete corrige en amont. "
+                  "Revoir le patch avant de relancer."
+              )
+
+          importlib.reload(m)
+          assert "stable_v_build_tools" in path.read_text()
+          print("verification OK")
+          PY
+
+      - name: Corriger les bogues upstream de python-for-android
+        run: |
+          set -euo pipefail
+          P4A_DIR=".buildozer/android/platform/python-for-android"
+          if [ ! -d "$P4A_DIR/.git" ]; then
+            mkdir -p "$(dirname "$P4A_DIR")"
+            git clone --depth 1 --branch master --single-branch \
+              https://github.com/kivy/python-for-android.git "$P4A_DIR"
+          fi
+          python - <<'PY'
+          import pathlib
+          import subprocess
+
+          root = pathlib.Path(".buildozer/android/platform/python-for-android")
+          path = root / "pythonforandroid" / "build.py"
+
+          url = subprocess.check_output(
+              ["git", "config", "--get", "remote.origin.url"],
+              cwd=root, text=True,
+          ).strip()
+          branch = subprocess.check_output(
+              ["git", "branch", "--show-current"],
+              cwd=root, text=True,
+          ).strip()
+          assert url == "https://github.com/kivy/python-for-android.git", url
+          assert branch == "master", branch
+
+          patches = [
+              (
+                  "        shprint(host_python, '-m', 'venv', 'venv')",
+                  "        shprint(sh.bash, '-c', 'rm -rf venv')\n"
+                  "        shprint(host_python, '-m', 'venv', 'venv')",
+              ),
+              (
+                  '                "venv/bin/pip " +\n'
+                  '                "install -v --target \'{0}\' '
+                  '--no-deps -r requirements.txt"',
+                  '                "venv/bin/pip " +\n'
+                  '                "install -v --target \'{0}\' '
+                  '--no-deps --only-binary=:all: " +\n'
+                  '                " ".join(\n'
+                  '                    "--platform={0}".format(tag)\n'
+                  '                    for tag in '
+                  'PyProjectRecipe.get_wheel_platform_tags(arch.arch, ctx)\n'
+                  '                ) +\n'
+                  '                " -r requirements.txt"',
+              ),
+          ]
+
+          src = path.read_text()
+          for index, (old, new) in enumerate(patches, start=1):
+              if new in src:
+                  print(f"patch {index} deja applique")
+              elif src.count(old) == 1:
+                  src = src.replace(old, new, 1)
+                  print(f"patch {index} applique")
+              else:
+                  raise SystemExit(
+                      f"Ancre {index} introuvable dans pythonforandroid/build.py "
+                      f"(occurrences: {src.count(old)}) : "
+                      "python-for-android a change. Revoir le patch avant de relancer."
+                  )
+          path.write_text(src)
+          compile(path.read_text(), str(path), "exec")
+          print("verification OK")
+          PY
+
+      - name: Mettre en cache SDK / NDK Android
         uses: actions/cache@v4
         with:
           path: |
-            .buildozer
-            ~/.buildozer
-          key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+            ~/.buildozer/android/platform/android-sdk
+            ~/.buildozer/android/platform/android-ndk-*
+            ~/.buildozer/android/platform/apache-ant-*
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-sdk-ndk-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            buildozer-${{ runner.os }}-
+            android-sdk-ndk-${{ runner.os }}-
 
       - name: Construire l'APK debug
         run: buildozer -v android debug
+
+      - name: Vérifier l'APK
+        run: |
+          set -euo pipefail
+          ls -la bin/
+          APK="$(ls -1 bin/*.apk | head -n 1)"
+          test -n "$APK"
+          file "$APK"
+          unzip -t "$APK" > /dev/null
+          grep -q 'lib/arm64-v8a/' <(unzip -l "$APK") && echo "OK: arm64-v8a present"
+          grep -q 'lib/armeabi-v7a/' <(unzip -l "$APK") && echo "OK: armeabi-v7a present"
 
       - name: Publier l'APK comme artefact
         uses: actions/upload-artifact@v4
