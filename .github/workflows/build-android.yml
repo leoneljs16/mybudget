@@ -75,6 +75,16 @@ jobs:
           buildozer --version
           cython --version
 
+      - name: Préparer le wheel KivyMD 1.2.0
+        run: |
+          set -euo pipefail
+          WHEELHOUSE="$RUNNER_TEMP/wheelhouse"
+          mkdir -p "$WHEELHOUSE"
+          python -m pip wheel --no-deps --no-build-isolation \
+            --wheel-dir "$WHEELHOUSE" "kivymd==1.2.0"
+          ls -lh "$WHEELHOUSE"
+          echo "PIP_FIND_LINKS=$WHEELHOUSE" >> "$GITHUB_ENV"
+
       - name: Corriger le choix des build-tools (bogue upstream)
         run: |
           python - <<'PY'
