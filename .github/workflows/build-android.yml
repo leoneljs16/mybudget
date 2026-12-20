@@ -85,6 +85,10 @@ jobs:
           ls -lh "$WHEELHOUSE"
           echo "PIP_FIND_LINKS=$WHEELHOUSE" >> "$GITHUB_ENV"
 
+      - name: Contourner le miroir Savannah de FreeType
+        run: |
+          echo "URL_freetype=https://github.com/freetype/freetype/archive/refs/tags/VER-2-14-1.tar.gz" >> "$GITHUB_ENV"
+
       - name: Corriger le choix des build-tools (bogue upstream)
         run: |
           python - <<'PY'
@@ -202,7 +206,19 @@ jobs:
             android-sdk-ndk-${{ runner.os }}-
 
       - name: Construire l'APK debug
-        run: buildozer -v android debug
+        run: |
+          set -euo pipefail
+          for attempt in 1 2; do
+            echo "Tentative de build $attempt/2"
+            if buildozer -v android debug; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 1 ]; then
+              echo "Build interrompu, nouvelle tentative dans 30 s..."
+              sleep 30
+            fi
+          done
+          exit 1
 
       - name: Vérifier l'APK
         run: |
