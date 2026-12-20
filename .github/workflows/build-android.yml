@@ -85,9 +85,21 @@ jobs:
           ls -lh "$WHEELHOUSE"
           echo "PIP_FIND_LINKS=$WHEELHOUSE" >> "$GITHUB_ENV"
 
-      - name: Contourner le miroir Savannah de FreeType
+      - name: Préparer FreeType depuis SourceForge
         run: |
-          echo "URL_freetype=https://github.com/freetype/freetype/archive/refs/tags/VER-2-14-1.tar.gz" >> "$GITHUB_ENV"
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/freetype-2.14.1.tar.gz"
+          SRC="$RUNNER_TEMP/freetype-src"
+          rm -rf "$SRC" "$ARCHIVE"
+          mkdir -p "$SRC"
+          curl -fL --retry 4 --retry-all-errors --connect-timeout 20 \
+            --max-time 120 \
+            "https://downloads.sourceforge.net/project/freetype/freetype2/2.14.1/freetype-2.14.1.tar.gz" \
+            -o "$ARCHIVE"
+          tar -xzf "$ARCHIVE" -C "$SRC" --strip-components=1
+          test -x "$SRC/configure"
+          test -f "$SRC/include/dlg/output.h"
+          echo "P4A_FREETYPE_DIR=$SRC" >> "$GITHUB_ENV"
 
       - name: Corriger le choix des build-tools (bogue upstream)
         run: |
