@@ -204,6 +204,57 @@ jobs:
           print("verification OK")
           PY
 
+      - name: Utiliser un miroir Maven pour Gradle
+        run: |
+          python - <<'PY'
+          import pathlib
+          import re
+
+          root = pathlib.Path(".buildozer/android/platform/python-for-android")
+          path = (
+              root
+              / "pythonforandroid"
+              / "bootstraps"
+              / "common"
+              / "build"
+              / "templates"
+              / "build.tmpl.gradle"
+          )
+          src = path.read_text()
+          mirror_urls = [
+              "https://maven-central.storage-download.googleapis.com/maven2/",
+              "https://maven.aliyun.com/repository/central",
+              "https://repo.huaweicloud.com/repository/maven/",
+          ]
+          if mirror_urls[0] in src:
+              print("miroir Maven deja configure")
+          else:
+              pattern = re.compile(r"^([ ]+)google\(\)\n\1mavenCentral\(\)$", re.M)
+
+              def replace(match):
+                  indent = match.group(1)
+                  mirrors = "".join(
+                      f'{indent}maven {{ url "{url}" }}\n'
+                      for url in mirror_urls
+                  )
+                  return (
+                      mirrors
+                      + f"{indent}google()\n"
+                      + f"{indent}mavenCentral()"
+                  )
+
+              src, count = pattern.subn(replace, src)
+              if count == 0:
+                  raise SystemExit(
+                      "Ancre Gradle introuvable dans build.tmpl.gradle. "
+                      "python-for-android a change : revoir le miroir Maven."
+                  )
+              path.write_text(src)
+              print(f"miroir Maven configure ({count} blocs)")
+          assert mirror_urls[0] in path.read_text()
+          print("verification OK")
+          PY
+
       - name: Mettre en cache SDK / NDK Android
         uses: actions/cache@v4
         with:
